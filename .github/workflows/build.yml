@@ -59,8 +59,8 @@ jobs:
           pacboy: ${{ matrix.name == 'mingw-x64' && 'toolchain:p cmake:p ninja:p pkgconf:p' || 'pkgconf:p' }}
 
       - name: Patch vcpkg
-        run: git -C _vcpkg apply --check --ignore-space-change --ignore-whitespace ../ffmpeg.patch
-      - run: git -C _vcpkg apply --ignore-space-change --ignore-whitespace ../ffmpeg.patch
+        run: git -c core.autocrlf=false -C _vcpkg apply --check --ignore-space-change --ignore-whitespace ../ffmpeg.patch
+      - run: git -c core.autocrlf=false -C _vcpkg apply --ignore-space-change --ignore-whitespace ../ffmpeg.patch
 
       - name: Build on Unix
         if: runner.os != 'Windows'
