@@ -1,0 +1,42 @@
+--- a/ports/ffmpeg/portfile.cmake
++++ b/ports/ffmpeg/portfile.cmake
+@@ -18,6 +18,7 @@
+         0041-add-const-for-opengl-definition.patch
+         0043-fix-miss-head.patch
+         0044-fix-vulkan-staging-copy.patch
++        0045-fix-vulkan-h264-dpb-usage.patch
+ )
+ 
+ if(SOURCE_PATH MATCHES " ")
+@@ -44,6 +45,14 @@
+ string(APPEND OPTIONS " --enable-protocol=file")
+ string(APPEND OPTIONS " --enable-bsf=mjpeg2jpeg")
+ string(APPEND OPTIONS " --enable-indev=dshow")
++
++# Applied only by the MinGW Vulkan package recipe.
++file(TO_CMAKE_PATH "$ENV{KYTY_VULKAN_HEADERS}" KYTY_VULKAN_HEADERS)
++if(NOT VCPKG_TARGET_IS_MINGW OR NOT EXISTS "${KYTY_VULKAN_HEADERS}/vulkan/vulkan.h")
++    message(FATAL_ERROR "The MinGW Vulkan package requires KYTY_VULKAN_HEADERS")
++endif()
++string(APPEND OPTIONS " --enable-vulkan --enable-hwaccel=h264_vulkan")
++string(APPEND OPTIONS " --extra-cflags=\"-I${KYTY_VULKAN_HEADERS}\"")
+ 
+ if(VCPKG_TARGET_IS_MINGW)
+     if(VCPKG_TARGET_ARCHITECTURE STREQUAL "x86")
+--- /dev/null
++++ b/ports/ffmpeg/0045-fix-vulkan-h264-dpb-usage.patch
+@@ -0,0 +1,14 @@
++--- a/libavcodec/vulkan_decode.c
+++++ b/libavcodec/vulkan_decode.c
++@@ -1191,8 +1191,9 @@
++                                                            VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR);
++         dpb_hwfc->format[0]    = s->hwfc->format[0];
++         dpb_hwfc->tiling       = VK_IMAGE_TILING_OPTIMAL;
++-        dpb_hwfc->usage        = VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR |
++-                                 VK_IMAGE_USAGE_SAMPLED_BIT; /* Shuts validator up. */
+++        dpb_hwfc->usage        = VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR;
+++        if (avctx->codec_id != AV_CODEC_ID_H264)
+++            dpb_hwfc->usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
++ 
++         if (ctx->common.layered_dpb)
++             dpb_hwfc->nb_layers = ctx->caps.maxDpbSlots;
