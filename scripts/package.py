@@ -32,6 +32,9 @@ def main():
         if any(f"#define CONFIG_{option} 1" in text for option in ("GPL", "GPLV3", "NONFREE", "VERSION3")):
             raise RuntimeError("Unexpected FFmpeg license configuration")
         components = (config.parent / "config_components.h").read_text()
+        if args.name == "mingw-x64-vulkan":
+            if "#define CONFIG_VULKAN 1" not in text or "#define CONFIG_H264_VULKAN_HWACCEL 1" not in components:
+                raise RuntimeError("MinGW Vulkan artifact is missing H.264 Vulkan decode")
         for component in required:
             if f"#define CONFIG_{component} 1" not in components:
                 raise RuntimeError(f"Missing {component}")

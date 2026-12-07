@@ -1,8 +1,15 @@
 diff --git a/ports/ffmpeg/portfile.cmake b/ports/ffmpeg/portfile.cmake
-index e536d1a449..0c4a46bf79 100644
 --- a/ports/ffmpeg/portfile.cmake
 +++ b/ports/ffmpeg/portfile.cmake
-@@ -29,7 +29,20 @@ if (VCPKG_TARGET_ARCHITECTURE STREQUAL "x86" OR VCPKG_TARGET_ARCHITECTURE STREQU
+@@ -17,6 +17,7 @@
+         0040-ffmpeg-add-av_stream_get_first_dts-for-chromium.patch # Do not remove this patch. It is required by chromium
+         0041-add-const-for-opengl-definition.patch
+         0043-fix-miss-head.patch
++        0044-fix-vulkan-staging-copy.patch
+ )
+ 
+ if(SOURCE_PATH MATCHES " ")
+@@ -29,7 +30,20 @@ if (VCPKG_TARGET_ARCHITECTURE STREQUAL "x86" OR VCPKG_TARGET_ARCHITECTURE STREQU
      vcpkg_add_to_path("${NASM_EXE_PATH}")
  endif()
  
@@ -24,7 +31,7 @@ index e536d1a449..0c4a46bf79 100644
  
  if(VCPKG_TARGET_IS_MINGW)
      if(VCPKG_TARGET_ARCHITECTURE STREQUAL "x86")
-@@ -61,7 +74,7 @@ endif()
+@@ -61,7 +75,7 @@ endif()
  vcpkg_cmake_get_vars(cmake_vars_file)
  include("${cmake_vars_file}")
  if(VCPKG_DETECTED_MSVC)
@@ -33,7 +40,7 @@ index e536d1a449..0c4a46bf79 100644
      set(OPTIONS "--toolchain=msvc ${OPTIONS}")
      # This is required because ffmpeg depends upon optimizations to link correctly
      string(APPEND VCPKG_COMBINED_C_FLAGS_DEBUG " -O2")
-@@ -152,6 +165,10 @@ endif()
+@@ -152,6 +166,10 @@ endif()
  if(VCPKG_HOST_IS_WINDOWS)
 -    vcpkg_acquire_msys(MSYS_ROOT PACKAGES automake)
 +    if(DEFINED ENV{KYTY_MSYS_ROOT})
@@ -45,7 +52,7 @@ index e536d1a449..0c4a46bf79 100644
      vcpkg_execute_required_process(
          COMMAND "${SHELL}" -c "'/usr/bin/automake' --print-lib"
          OUTPUT_VARIABLE automake_lib
-@@ -695,4 +712,8 @@ endforeach()
+@@ -695,4 +713,8 @@ endforeach()
 -vcpkg_find_acquire_program(PKGCONFIG)
 +if(VCPKG_HOST_IS_WINDOWS AND DEFINED ENV{KYTY_MSYS_ROOT})
 +    set(PKGCONFIG "${MSYS_ROOT}/clang64/bin/pkgconf.exe")
@@ -55,7 +62,7 @@ index e536d1a449..0c4a46bf79 100644
  set(OPTIONS "${OPTIONS} --pkg-config=\"${PKGCONFIG}\"")
  if(VCPKG_LIBRARY_LINKAGE STREQUAL "static")
      set(OPTIONS "${OPTIONS} --pkg-config-flags=--static")
-@@ -713,6 +734,11 @@ if (NOT VCPKG_BUILD_TYPE OR VCPKG_BUILD_TYPE STREQUAL "release")
+@@ -713,6 +735,11 @@ if (NOT VCPKG_BUILD_TYPE OR VCPKG_BUILD_TYPE STREQUAL "release")
      # We use response files here as the only known way to handle spaces in paths
      set(crsp "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/cflags.rsp")
      string(REGEX REPLACE "-arch [A-Za-z0-9_]+" "" VCPKG_COMBINED_C_FLAGS_RELEASE_SANITIZED "${VCPKG_COMBINED_C_FLAGS_RELEASE}")
@@ -67,6 +74,90 @@ index e536d1a449..0c4a46bf79 100644
      file(WRITE "${crsp}" "${VCPKG_COMBINED_C_FLAGS_RELEASE_SANITIZED}")
      set(ldrsp "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel/ldflags.rsp")
      string(REGEX REPLACE "-arch [A-Za-z0-9_]+" "" VCPKG_COMBINED_SHARED_LINKER_FLAGS_RELEASE_SANITIZED "${VCPKG_COMBINED_SHARED_LINKER_FLAGS_RELEASE}")
+diff --git a/ports/ffmpeg/0044-fix-vulkan-staging-copy.patch b/ports/ffmpeg/0044-fix-vulkan-staging-copy.patch
+new file mode 100644
+--- /dev/null
++++ b/ports/ffmpeg/0044-fix-vulkan-staging-copy.patch
+@@ -0,0 +1,78 @@
++Backport the Vulkan staging copy direction and visible row-width limit.
++
++Based on FFmpeg upstream commits:
++  6c9affb3e660d14ddca17d4eaa1c8d7b47b0d8a0 (download copy direction)
++  dbeafc5bdf1d68a4a1f15db0e06286fab993fae5 (visible row width)
++
++--- a/libavutil/hwcontext_vulkan.c
+++++ b/libavutil/hwcontext_vulkan.c
++@@ -3788,9 +3788,10 @@
++ 
++ static int copy_buffer_data(AVHWFramesContext *hwfc, AVBufferRef *buf,
++                             AVFrame *swf, VkBufferImageCopy *region,
++-                            int planes, int upload)
+++                            int planes, int width, int upload)
++ {
++     VkResult ret;
+++    int bytewidth[AV_NUM_DATA_POINTERS];
++     VulkanDevicePriv *p = hwfc->device_ctx->hwctx;
++     FFVulkanFunctions *vk = &p->vkctx.vkfn;
++     AVVulkanDeviceContext *hwctx = &p->p;
++@@ -3802,6 +3803,12 @@
++         .memory = vkbuf->mem,
++         .size   = VK_WHOLE_SIZE,
++     };
+++
+++    for (int i = 0; i < planes; i++) {
+++        bytewidth[i] = av_image_get_linesize(swf->format, width, i);
+++        if (bytewidth[i] < 0)
+++            return bytewidth[i];
+++    }
++ 
++     if (!(vkbuf->flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) && !upload) {
++         ret = vk->InvalidateMappedMemoryRanges(hwctx->act_dev, 1,
++@@ -3813,13 +3820,17 @@
++         }
++     }
++ 
++-    for (int i = 0; i < planes; i++)
++-        av_image_copy_plane(vkbuf->mapped_mem + region[i].bufferOffset,
++-                            region[i].bufferRowLength,
++-                            swf->data[i],
++-                            swf->linesize[i],
++-                            swf->linesize[i],
++-                            region[i].imageExtent.height);
+++    for (int i = 0; i < planes; i++) {
+++        uint8_t *mapped = (uint8_t *)vkbuf->mapped_mem + region[i].bufferOffset;
+++        if (upload)
+++            av_image_copy_plane(mapped, region[i].bufferRowLength,
+++                                swf->data[i], swf->linesize[i],
+++                                bytewidth[i], region[i].imageExtent.height);
+++        else
+++            av_image_copy_plane(swf->data[i], swf->linesize[i],
+++                                mapped, region[i].bufferRowLength,
+++                                bytewidth[i], region[i].imageExtent.height);
+++    }
++ 
++     if (!(vkbuf->flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) && upload) {
++         ret = vk->FlushMappedMemoryRanges(hwctx->act_dev, 1,
++@@ -4092,7 +4103,8 @@
++         nb_bufs = 1;
++ 
++         if (upload) {
++-            err = copy_buffer_data(hwfc, bufs[0], swf, region, planes, 1);
+++            err = copy_buffer_data(hwfc, bufs[0], swf, region, planes,
+++                                   FFMIN(swf->width, hwf->width), 1);
++             if (err < 0)
++                 goto end;
++         }
++@@ -4164,7 +4176,8 @@
++     } else if (!upload) {
++         ff_vk_exec_wait(&p->vkctx, exec);
++         if (!host_mapped)
++-            err = copy_buffer_data(hwfc, bufs[0], swf, region, planes, 0);
+++            err = copy_buffer_data(hwfc, bufs[0], swf, region, planes,
+++                                   FFMIN(swf->width, hwf->width), 0);
++     }
++ 
++ end:
+
 -- 
 2.37.3.windows.1
 

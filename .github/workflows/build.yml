@@ -13,7 +13,7 @@ env:
   VCPKG_ROOT: ${{ github.workspace }}/_vcpkg
   VCPKG_BINARY_SOURCES: clear
   VCPKG_DISABLE_METRICS: '1'
-  VCPKG_KEEP_ENV_VARS: KYTY_MSYS_ROOT
+  VCPKG_KEEP_ENV_VARS: KYTY_MSYS_ROOT;KYTY_VULKAN_HEADERS
 
 jobs:
   build:
@@ -28,6 +28,7 @@ jobs:
           - {name: windows-x64, os: windows-2022, triplet: x64-win-llvm-static-release}
           - {name: windows-arm64, os: windows-2022, triplet: arm64-win-llvm-static-release}
           - {name: mingw-x64, os: windows-2022, triplet: x64-mingw-static}
+          - {name: mingw-x64-vulkan, os: windows-2022, triplet: x64-mingw-static}
           - {name: macos-x64, os: macos-15, triplet: x64-osx-release}
           - {name: macos-arm64, os: macos-15, triplet: arm64-osx-release}
           - {name: macos-universal, os: macos-15, triplet: universal-osx-release}
@@ -56,11 +57,23 @@ jobs:
           msystem: CLANG64
           update: true
           install: automake make diffutils pkgconf
-          pacboy: ${{ matrix.name == 'mingw-x64' && 'toolchain:p cmake:p ninja:p pkgconf:p' || 'pkgconf:p' }}
+          pacboy: ${{ startsWith(matrix.name, 'mingw-x64') && 'toolchain:p cmake:p ninja:p pkgconf:p' || 'pkgconf:p' }}
 
       - name: Patch vcpkg
-        run: git -C _vcpkg apply --check --ignore-space-change --ignore-whitespace ../ffmpeg.patch
-      - run: git -C _vcpkg apply --ignore-space-change --ignore-whitespace ../ffmpeg.patch
+        run: git -c core.autocrlf=false -C _vcpkg apply --check --ignore-space-change --ignore-whitespace ../ffmpeg.patch
+      - run: git -c core.autocrlf=false -C _vcpkg apply --ignore-space-change --ignore-whitespace ../ffmpeg.patch
+
+      - uses: actions/checkout@v4
+        if: matrix.name == 'mingw-x64-vulkan'
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: 2fa203425eb4af9dfc6b03f97ef72b0b5bcb8350
+          path: _vulkan_headers
+          persist-credentials: false
+
+      - name: Enable H.264 Vulkan decode in vcpkg
+        if: matrix.name == 'mingw-x64-vulkan'
+        run: git -c core.autocrlf=false -C _vcpkg apply ../ffmpeg-vulkan.patch
 
       - name: Build on Unix
         if: runner.os != 'Windows'
@@ -70,7 +83,7 @@ jobs:
             'ffmpeg[core,avcodec,avfilter,avdevice,avformat,swresample,swscale]:${{ matrix.triplet }}'
 
       - name: Build on Windows
-        if: runner.os == 'Windows' && matrix.name != 'mingw-x64'
+        if: runner.os == 'Windows' && !startsWith(matrix.name, 'mingw-x64')
         shell: pwsh
         env:
           KYTY_MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
@@ -80,15 +93,16 @@ jobs:
             'ffmpeg[core,avcodec,avfilter,avdevice,avformat,swresample,swscale]:${{ matrix.triplet }}'
 
       - name: Bootstrap MinGW
-        if: matrix.name == 'mingw-x64'
+        if: startsWith(matrix.name, 'mingw-x64')
         shell: pwsh
         run: ./_vcpkg/bootstrap-vcpkg.bat -disableMetrics
 
       - name: Build MinGW
-        if: matrix.name == 'mingw-x64'
+        if: startsWith(matrix.name, 'mingw-x64')
         shell: msys2 {0}
         env:
           KYTY_MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          KYTY_VULKAN_HEADERS: ${{ github.workspace }}/_vulkan_headers/include
         run: |
           ./_vcpkg/vcpkg.exe install \
             'ffmpeg[core,avcodec,avfilter,avdevice,avformat,swresample,swscale]:${{ matrix.triplet }}'
